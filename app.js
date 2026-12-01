@@ -328,6 +328,265 @@ function smoothVal(key, target, delta = 1 / 60, customSpeed = null) {
   return scalarSmooth[key];
 }
 
+// ─── Solver 3D Exacto de Brazos, Muñeca y Dedos ───────────────────────────────
+const _worldQuatA = new THREE.Quaternion();
+const _worldQuatB = new THREE.Quaternion();
+const _basisMat = new THREE.Matrix4();
+const _xAxis = new THREE.Vector3();
+const _yAxis = new THREE.Vector3();
+const _zAxis = new THREE.Vector3();
+
+function mpWorldToThree(lm, mirror) {
+  return new THREE.Vector3(mirror ? -lm.x : lm.x, -lm.y, -lm.z);
+}
+
+function mpHandToThree(lm, mirror, aspect) {
+  return new THREE.Vector3(
+    mirror ? -(lm.x - 0.5) : (lm.x - 0.5),
+    -(lm.y - 0.5) * aspect,
+    -lm.z
+  );
+}
+
+/** Construye quaternion mundo objetivo desde ejes en T-pose (VRM0 o VRM1) */
+function makeBoneWorldQuat(xVec, yVec, zVec, restSceneQuat) {
+  _basisMat.makeBasis(xVec, yVec, zVec);
+  return new THREE.Quaternion().setFromRotationMatrix(_basisMat).multiply(restSceneQuat);
+}
+
+/** Calcula ejes ortonormales de la palma de la mano en espacio mundo Three.js */
+function computeHandBasis(handLm, side, mirror) {
+  const aspect = (videoEl?.videoHeight || 480) / (videoEl?.videoWidth || 640);
+  const pts = handLm.map(p => mpHandToThree(p, mirror, aspect));
+
+  const wrist = pts[0];
+  const indexMcp = pts[5];
+  const middleMcp = pts[9];
+  const pinkyMcp = pts[17];
+
+  // Dirección longitudinal de la mano (muñeca -> base dedo medio)
+  const handDir = middleMcp.clone().sub(wrist).normalize();
+  // Vector lateral desde meñique hacia índice
+  const sideRaw = indexMcp.clone().sub(pinkyMcp).normalize();
+
+  // Dorso de la mano (+Y en T-pose) y eje lateral (+Z en T-pose)
+  const palmBack = new THREE.Vector3();
+  const handSide = new THREE.Vector3();
+
+  if (side === 'Right') {
+    palmBack.crossVectors(handDir, sideRaw).normalize();
+    handSide.crossVectors(palmBack, handDir).normalize();
+  } else {
+    palmBack.crossVectors(sideRaw, handDir).normalize();
+    handSide.crossVectors(handDir, palmBack).normalize();
+  }
+
+  return { pts, handDir, palmBack, handSide };
+}
+
+/** Aplica una rotación local suavizada usando un quaternion objetivo en espacio mundo */
+function slerpBoneToWorldQuat(node, targetWorldQuat, delta) {
+  if (!node || !node.parent) return;
+  node.parent.updateMatrixWorld(true);
+  node.parent.getWorldQuaternion(_worldQuatA);
+  const localTarget = _worldQuatA.invert().multiply(targetWorldQuat);
+  node.quaternion.slerp(localTarget, getSlerpAlpha(delta));
+  node.updateMatrixWorld(true);
+}
+
+/** Resuelve brazo superior, antebrazo y orientación de muñeca en espacio mundo 3D */
+function solveArmAndWrist3D(pose3dRaw, pose2dRaw, side, mpSide, handBasis, delta) {
+  if (!vrm) return;
+  const upperBoneName = side === 'Left' ? VRMHumanBoneName.LeftUpperArm : VRMHumanBoneName.RightUpperArm;
+  const lowerBoneName = side === 'Left' ? VRMHumanBoneName.LeftLowerArm : VRMHumanBoneName.RightLowerArm;
+  const handBoneName = side === 'Left' ? VRMHumanBoneName.LeftHand : VRMHumanBoneName.RightHand;
+
+  const upperNode = vrm.humanoid?.getNormalizedBoneNode(upperBoneName);
+  const lowerNode = vrm.humanoid?.getNormalizedBoneNode(lowerBoneName);
+  const handNode = vrm.humanoid?.getNormalizedBoneNode(handBoneName);
+  if (!upperNode || !lowerNode) return;
+
+  const restSceneQuat = vrm.scene.quaternion;
+  const restDir = new THREE.Vector3(side === 'Left' ? 1 : -1, 0, 0);
+
+  // Índices MediaPipe: 11/13/15 izquierdo del usuario, 12/14/16 derecho del usuario
+  const sIdx = mpSide === 'Left' ? 11 : 12;
+  const eIdx = mpSide === 'Left' ? 13 : 14;
+  const wIdx = mpSide === 'Left' ? 15 : 16;
+
+  const shoulder2d = pose2dRaw[sIdx];
+  const elbow2d = pose2dRaw[eIdx];
+  const wrist2d = pose2dRaw[wIdx];
+
+  const elbowVisible = (elbow2d?.visibility ?? 0) > 0.4 && elbow2d.y < 0.98;
+  const wristVisible = (wrist2d?.visibility ?? 0) > 0.35 && wrist2d.y < 0.98;
+
+  // Si el brazo está fuera de cámara (brazos abajo al costado), relajar suavemente
+  let dUpper, dLower;
+  if (!elbowVisible && !handBasis) {
+    dUpper = new THREE.Vector3(side === 'Left' ? 0.25 : -0.25, -0.96, 0.06).normalize();
+    dLower = new THREE.Vector3(side === 'Left' ? 0.20 : -0.20, -0.96, 0.16).normalize();
+  } else {
+    const s3 = mpWorldToThree(pose3dRaw[sIdx], mirrorMode);
+    const e3 = mpWorldToThree(pose3dRaw[eIdx], mirrorMode);
+    const w3 = mpWorldToThree(pose3dRaw[wIdx], mirrorMode);
+
+    dUpper = e3.clone().sub(s3);
+    if (dUpper.lengthSq() < 1e-5) {
+      dUpper.set(side === 'Left' ? 0.25 : -0.25, -0.96, 0.06);
+    }
+    dUpper.normalize();
+
+    if (wristVisible || handBasis) {
+      dLower = w3.clone().sub(e3);
+      if (dLower.lengthSq() < 1e-5) {
+        dLower.copy(dUpper);
+      } else {
+        dLower.normalize();
+      }
+    } else {
+      dLower = new THREE.Vector3(side === 'Left' ? 0.15 : -0.15, -0.97, 0.18).normalize();
+    }
+  }
+
+  // 1. Brazo superior: alinea restDir hacia dUpper en mundo
+  const qUpperTarget = new THREE.Quaternion()
+    .setFromUnitVectors(restDir, dUpper)
+    .multiply(restSceneQuat);
+  slerpBoneToWorldQuat(upperNode, qUpperTarget, delta);
+
+  // 2. Antebrazo: alinea restDir hacia dLower, y usa palmBack para evitar giros raros si hay mano
+  let qLowerTarget;
+  if (handBasis && handBasis.palmBack.lengthSq() > 0.5) {
+    // Proyectamos palmBack perpendicular a dLower para dar una pronación natural del antebrazo
+    const xDir = side === 'Left' ? dLower.clone() : dLower.clone().negate();
+    const yProj = handBasis.palmBack.clone().addScaledVector(dLower, -handBasis.palmBack.dot(dLower));
+    if (yProj.lengthSq() > 0.05) {
+      yProj.normalize();
+      const zDir = new THREE.Vector3().crossVectors(xDir, yProj).normalize();
+      qLowerTarget = makeBoneWorldQuat(xDir, yProj, zDir, restSceneQuat);
+    } else {
+      qLowerTarget = new THREE.Quaternion().setFromUnitVectors(restDir, dLower).multiply(restSceneQuat);
+    }
+  } else {
+    qLowerTarget = new THREE.Quaternion().setFromUnitVectors(restDir, dLower).multiply(restSceneQuat);
+  }
+  slerpBoneToWorldQuat(lowerNode, qLowerTarget, delta);
+
+  // 3. Muñeca (Hand): orienta la palma exactamente según MediaPipe Hands
+  if (handNode) {
+    if (handBasis) {
+      const xHand = side === 'Left' ? handBasis.handDir : handBasis.handDir.clone().negate();
+      const qHandTarget = makeBoneWorldQuat(xHand, handBasis.palmBack, handBasis.handSide, restSceneQuat);
+      slerpBoneToWorldQuat(handNode, qHandTarget, delta);
+    } else {
+      handNode.quaternion.slerp(_worldQuatB.identity(), getSlerpAlpha(delta));
+    }
+  }
+}
+
+/** Aplica flexión y separación exacta de dedos en el esqueleto VRM */
+const FINGER_SPECS = [
+  { name: 'Index',  idx: [5, 6, 7, 8],   restSpread: 0.05 },
+  { name: 'Middle', idx: [9, 10, 11, 12], restSpread: 0.0 },
+  { name: 'Ring',   idx: [13, 14, 15, 16], restSpread: -0.05 },
+  { name: 'Little', idx: [17, 18, 19, 20], restSpread: -0.10 },
+];
+
+function applyFingerRigEuler(boneName, rx, ry, rz, delta) {
+  const node = vrm?.humanoid?.getNormalizedBoneNode(boneName);
+  if (!node) return;
+  // rx, ry, rz están en convención VRM 1.0 (+X izq, +Y arriba, +Z frente).
+  // Para VRM 0.x conjugamos con 180° en Y: (-rx, ry, -rz).
+  _tmpEuler.set(isVRM1 ? rx : -rx, ry, isVRM1 ? rz : -rz, 'XYZ');
+  _tmpQuat.setFromEuler(_tmpEuler);
+  node.quaternion.slerp(_tmpQuat, getSlerpAlpha(delta));
+}
+
+function solveFingers3D(handBasis, side, delta) {
+  if (!vrm || !handBasis) return;
+  const { pts, handDir, palmBack, handSide } = handBasis;
+  const wrist = pts[0];
+  const palmFront = palmBack.clone().negate();
+  // En VRM 1.0: Left dobla con -Z, Right dobla con +Z.
+  const flexSign = side === 'Left' ? -1 : 1;
+  // En VRM 1.0: Left separa hacia pulgar (+Z) con -Y, Right con +Y.
+  const spreadSign = side === 'Left' ? -1 : 1;
+
+  for (const f of FINGER_SPECS) {
+    const mcp = pts[f.idx[0]];
+    const pip = pts[f.idx[1]];
+    const dip = pts[f.idx[2]];
+    const tip = pts[f.idx[3]];
+
+    const vPalm = mcp.clone().sub(wrist).normalize();
+    const v1 = pip.clone().sub(mcp).normalize();
+    const v2 = dip.clone().sub(pip).normalize();
+    const v3 = tip.clone().sub(dip).normalize();
+
+    // Ángulo de flexión sin wrap-around: siempre [0 .. PI]
+    let bend1 = vPalm.angleTo(v1);
+    if (v1.dot(palmFront) < -0.05 && bend1 < 1.2) {
+      bend1 = -Math.min(0.15, bend1 * 0.4);
+    } else {
+      bend1 = THREE.MathUtils.clamp(bend1 * 1.05, 0, Math.PI * 0.58);
+    }
+
+    let bend2 = THREE.MathUtils.clamp(v1.angleTo(v2) * 1.15, 0, Math.PI * 0.65);
+    let bend3 = THREE.MathUtils.clamp(v2.angleTo(v3) * 1.1, 0, Math.PI * 0.55);
+
+    // Separación lateral (para señal "V" / mano abierta)
+    const rawSpread = Math.asin(THREE.MathUtils.clamp(v1.dot(handSide), -0.65, 0.65));
+    // Reducir spread cuando el dedo está cerrado
+    const openness = 1 - THREE.MathUtils.clamp(bend1 / 1.2, 0, 1);
+    const spread = THREE.MathUtils.clamp((rawSpread - f.restSpread) * openness, -0.45, 0.45);
+
+    applyFingerRigEuler(VRMHumanBoneName[`${side}${f.name}Proximal`], 0, spread * spreadSign, bend1 * flexSign, delta);
+    applyFingerRigEuler(VRMHumanBoneName[`${side}${f.name}Intermediate`], 0, 0, bend2 * flexSign, delta);
+    applyFingerRigEuler(VRMHumanBoneName[`${side}${f.name}Distal`], 0, 0, bend3 * flexSign, delta);
+  }
+
+  // Pulgar (1: CMC -> 2: MCP -> 3: IP -> 4: TIP)
+  const p1 = pts[1], p2 = pts[2], p3 = pts[3], p4 = pts[4];
+  const t1 = p2.clone().sub(p1).normalize();
+  const t2 = p3.clone().sub(p2).normalize();
+  const t3 = p4.clone().sub(p3).normalize();
+
+  const thumbBend1 = THREE.MathUtils.clamp(t1.angleTo(t2) * 1.1, 0, 1.3);
+  const thumbBend2 = THREE.MathUtils.clamp(t2.angleTo(t3) * 1.1, 0, 1.3);
+  // Oposición del pulgar hacia adentro de la palma (proyección hacia palmFront y contra handSide)
+  const thumbCurlIn = THREE.MathUtils.clamp(
+    pts[5].distanceTo(pts[4]) < pts[5].distanceTo(pts[2]) * 1.15
+      ? 0.55
+      : Math.max(0, t2.dot(palmFront) * 0.8),
+    0, 0.9
+  );
+  const thumbCross = THREE.MathUtils.clamp(-t2.dot(handSide) * 0.7 + 0.15, -0.35, 0.85);
+
+  const sSign = side === 'Left' ? 1 : -1;
+  applyFingerRigEuler(
+    VRMHumanBoneName[`${side}ThumbProximal`],
+    thumbCurlIn * 0.6,
+    thumbCross * sSign,
+    thumbBend1 * 0.45 * flexSign,
+    delta
+  );
+  applyFingerRigEuler(
+    VRMHumanBoneName[`${side}ThumbIntermediate`],
+    0,
+    thumbCurlIn * 0.5 * sSign,
+    thumbBend1 * 0.75 * flexSign,
+    delta
+  );
+  applyFingerRigEuler(
+    VRMHumanBoneName[`${side}ThumbDistal`],
+    0,
+    0,
+    thumbBend2 * flexSign,
+    delta
+  );
+}
+
 // ─── Espejado de Landmarks (cuando Modo Espejo está desactivado) ───────────────
 const POSE_SWAP_PAIRS = [
   [1, 4], [2, 5], [3, 6], [7, 8], [9, 10],
@@ -412,56 +671,67 @@ function updateVRMFromResults(results, delta) {
     }
   }
 
-  // ── 2. Cuerpo (Pose 3D + 2D) ──
+  // ── 2. Calcular bases 3D de manos (si se detectaron) ──
+  const avatarRightHandLm = mirrorMode ? leftHandRaw : rightHandRaw;
+  const avatarLeftHandLm = mirrorMode ? rightHandRaw : leftHandRaw;
+
+  const rightHandBasis = (syncHands && avatarRightHandLm)
+    ? computeHandBasis(avatarRightHandLm, 'Right', mirrorMode)
+    : null;
+  const leftHandBasis = (syncHands && avatarLeftHandLm)
+    ? computeHandBasis(avatarLeftHandLm, 'Left', mirrorMode)
+    : null;
+
+  // ── 3. Cuerpo (Torso & Piernas con Kalidokit + Brazos 3D exactos) ──
   if (pose2dRaw && pose3dRaw) {
     const pose2d = mirrorMode ? pose2dRaw : mirrorPoseLandmarks(pose2dRaw, false);
     const pose3d = mirrorMode ? pose3dRaw : mirrorPoseLandmarks(pose3dRaw, true);
 
+    const hipsVisible = (pose2d[23]?.visibility ?? 0) > 0.65 && (pose2d[24]?.visibility ?? 0) > 0.65;
+    const legsVisible = hipsVisible && (pose2d[25]?.visibility ?? 0) > 0.5 && (pose2d[26]?.visibility ?? 0) > 0.5;
+
     const poseRig = Kalidokit.Pose.solve(pose3d, pose2d, {
       runtime: 'mediapipe',
       video: videoEl,
-      enableLegs: syncLegs
+      enableLegs: syncLegs && legsVisible
     });
 
     if (poseRig) {
-      // Atenuar cadera si no es visible en cámara (p. ej. usuario sentado)
-      const hipsVisible = (pose2d[23]?.visibility ?? 0) > 0.65 && (pose2d[24]?.visibility ?? 0) > 0.65;
-      const hipDampener = hipsVisible ? 0.7 : 0.25;
-
-      // Hips & Torso (repartido entre Spine y Chest para mayor naturalidad)
-      rigRotation(VRMHumanBoneName.Hips, poseRig.Hips.rotation, hipDampener, delta);
-
-      const hipCenterX = hipsVisible ? ((pose2d[23].x + pose2d[24].x) * 0.5 - 0.5) * 0.8 : 0;
-      rigPosition(
-        VRMHumanBoneName.Hips,
-        {
-          x: mirrorMode ? -hipCenterX : hipCenterX,
-          y: baseHipsY,
-          z: 0
-        },
-        1,
-        delta
-      );
+      // Fijar cadera si no es visible en cámara (p. ej. usuario sentado)
+      if (hipsVisible) {
+        rigRotation(VRMHumanBoneName.Hips, poseRig.Hips.rotation, 0.7, delta);
+        const hipCenterX = ((pose2d[23].x + pose2d[24].x) * 0.5 - 0.5) * 0.8;
+        rigPosition(
+          VRMHumanBoneName.Hips,
+          { x: mirrorMode ? -hipCenterX : hipCenterX, y: baseHipsY, z: 0 },
+          1,
+          delta
+        );
+      } else {
+        rigRotation(VRMHumanBoneName.Hips, { x: 0, y: 0, z: 0 }, 1, delta);
+        rigPosition(VRMHumanBoneName.Hips, { x: 0, y: baseHipsY, z: 0 }, 1, delta);
+      }
 
       rigRotation(VRMHumanBoneName.Spine, poseRig.Spine, 0.55, delta);
       rigRotation(VRMHumanBoneName.Chest, poseRig.Spine, 0.45, delta);
 
-      // Brazos
-      rigRotation(VRMHumanBoneName.LeftUpperArm, poseRig.LeftUpperArm, 1, delta);
-      rigRotation(VRMHumanBoneName.LeftLowerArm, poseRig.LeftLowerArm, 1, delta);
-      rigRotation(VRMHumanBoneName.RightUpperArm, poseRig.RightUpperArm, 1, delta);
-      rigRotation(VRMHumanBoneName.RightLowerArm, poseRig.RightLowerArm, 1, delta);
+      // Actualizar matriz del torso antes de resolver los brazos en espacio mundo
+      vrm.scene.updateMatrixWorld(true);
 
-      // Muñecas desde Pose si no hay mano detallada
-      if (!syncHands || !(mirrorMode ? rightHandRaw : leftHandRaw)) {
-        rigRotation(VRMHumanBoneName.LeftHand, poseRig.LeftHand, 1, delta);
-      }
-      if (!syncHands || !(mirrorMode ? leftHandRaw : rightHandRaw)) {
-        rigRotation(VRMHumanBoneName.RightHand, poseRig.RightHand, 1, delta);
-      }
+      // Brazos y muñecas en 3D exacto
+      solveArmAndWrist3D(
+        pose3dRaw, pose2dRaw,
+        'Left', mirrorMode ? 'Right' : 'Left',
+        leftHandBasis, delta
+      );
+      solveArmAndWrist3D(
+        pose3dRaw, pose2dRaw,
+        'Right', mirrorMode ? 'Left' : 'Right',
+        rightHandBasis, delta
+      );
 
       // Piernas
-      if (syncLegs) {
+      if (syncLegs && legsVisible) {
         rigRotation(VRMHumanBoneName.LeftUpperLeg, poseRig.LeftUpperLeg, 1, delta);
         rigRotation(VRMHumanBoneName.LeftLowerLeg, poseRig.LeftLowerLeg, 1, delta);
         rigRotation(VRMHumanBoneName.RightUpperLeg, poseRig.RightUpperLeg, 1, delta);
@@ -476,51 +746,10 @@ function updateVRMFromResults(results, delta) {
     }
   }
 
-  // ── 3. Manos y Dedos ──
+  // ── 4. Dedos 3D exactos ──
   if (syncHands) {
-    if (mirrorMode) {
-      // En modo espejo: mano izquierda de MediaPipe -> lado derecho del avatar
-      if (leftHandRaw) {
-        const handRig = Kalidokit.Hand.solve(leftHandRaw, 'Right');
-        applyHandRig(handRig, 'Right', delta);
-      }
-      if (rightHandRaw) {
-        const handRig = Kalidokit.Hand.solve(rightHandRaw, 'Left');
-        applyHandRig(handRig, 'Left', delta);
-      }
-    } else {
-      if (leftHandRaw) {
-        const handRig = Kalidokit.Hand.solve(mirrorHandLandmarks(leftHandRaw), 'Left');
-        applyHandRig(handRig, 'Left', delta);
-      }
-      if (rightHandRaw) {
-        const handRig = Kalidokit.Hand.solve(mirrorHandLandmarks(rightHandRaw), 'Right');
-        applyHandRig(handRig, 'Right', delta);
-      }
-    }
-  }
-}
-
-// ─── Aplicar Rig de Mano (Kalidokit Hand → VRMHumanBoneName) ──────────────────
-const FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Little'];
-const FINGER_SEGMENTS = ['Proximal', 'Intermediate', 'Distal'];
-
-function applyHandRig(handRig, side, delta) {
-  if (!handRig) return;
-  const wristBone = side === 'Left' ? VRMHumanBoneName.LeftHand : VRMHumanBoneName.RightHand;
-  const wristRot = handRig[`${side}Wrist`];
-  if (wristRot) {
-    rigRotation(wristBone, wristRot, 0.9, delta);
-  }
-
-  for (const finger of FINGER_NAMES) {
-    for (const seg of FINGER_SEGMENTS) {
-      const key = `${side}${finger}${seg}`;
-      const boneName = VRMHumanBoneName[key];
-      if (boneName && handRig[key]) {
-        rigRotation(boneName, handRig[key], 1, delta);
-      }
-    }
+    if (rightHandBasis) solveFingers3D(rightHandBasis, 'Right', delta);
+    if (leftHandBasis) solveFingers3D(leftHandBasis, 'Left', delta);
   }
 }
 
