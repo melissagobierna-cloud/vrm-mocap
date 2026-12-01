@@ -23,82 +23,123 @@
     }
   </script>
   <style>
+    :root {
+      --bg: #ffffff;
+      --ink: #0a0a0a;
+      --ink-2: #6b6b6b;
+      --ink-3: #a8a8a8;
+      --line: #ececec;
+      --line-2: #d9d9d9;
+      --soft: #f6f6f6;
+      --pink: #F59AF3;
+      --pink-text: #c04bbd;
+      --sky: #9ADDF5;
+      --pink-soft: #fdeafc;
+    }
+
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
     body {
-      background: #0d0d1a;
-      color: #e0e0ff;
-      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-size: 13px;
       min-height: 100vh;
+      height: 100vh;
       display: flex;
       flex-direction: column;
+      -webkit-font-smoothing: antialiased;
     }
 
+    /* ───────── Header ───────── */
     header {
-      background: linear-gradient(135deg, #1a1a3e, #2d1b69);
-      padding: 12px 24px;
+      background: var(--bg);
+      padding: 10px 20px;
       display: flex;
       align-items: center;
-      gap: 16px;
-      border-bottom: 1px solid #3d2d8a;
+      gap: 20px;
+      border-bottom: 1px solid var(--line);
       flex-wrap: wrap;
     }
 
     header h1 {
-      font-size: 1.3rem;
+      font-size: 0.95rem;
       font-weight: 700;
-      background: linear-gradient(90deg, #a78bfa, #60a5fa);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    header h1::before {
+      content: '';
+      width: 10px; height: 10px;
+      background: var(--pink);
+      border-radius: 50%;
+      display: inline-block;
     }
 
     .controls {
       display: flex;
-      gap: 10px;
+      gap: 8px;
       align-items: center;
       flex-wrap: wrap;
     }
 
     .btn {
-      padding: 8px 18px;
-      border-radius: 8px;
-      border: none;
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--ink);
       cursor: pointer;
-      font-size: 0.85rem;
+      font-size: 0.78rem;
       font-weight: 600;
-      transition: all 0.2s;
+      font-family: inherit;
+      transition: all 0.15s;
+      background: var(--bg);
+      color: var(--ink);
     }
+    .btn:hover { border-color: var(--pink); color: var(--pink-text); }
 
-    .btn-primary {
-      background: linear-gradient(135deg, #7c3aed, #2563eb);
-      color: white;
+    .btn-primary { background: var(--ink); color: #fff; }
+    .btn-primary:hover { background: var(--pink); border-color: var(--pink); color: var(--ink); }
+
+    .btn-success { border-color: var(--line-2); }
+    .btn-danger  { border-color: var(--line-2); }
+    .btn-danger:not(:disabled):hover { background: var(--pink); color: var(--ink); border-color: var(--pink); }
+
+    .btn-sm {
+      padding: 5px 11px;
+      font-size: 0.72rem;
+      border-color: var(--line-2);
     }
-    .btn-primary:hover { opacity: 0.85; transform: translateY(-1px); }
+    .btn-sm.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .btn-block { width: 100%; }
 
-    .btn-success {
-      background: linear-gradient(135deg, #059669, #0891b2);
-      color: white;
-    }
-    .btn-success:hover { opacity: 0.85; transform: translateY(-1px); }
-
-    .btn-danger {
-      background: linear-gradient(135deg, #dc2626, #b45309);
-      color: white;
-    }
-    .btn-danger:hover { opacity: 0.85; transform: translateY(-1px); }
-
-    .btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+    .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .btn:disabled:hover { border-color: var(--line-2); color: var(--ink); background: var(--bg); }
 
     .status-badge {
-      padding: 4px 12px;
-      border-radius: 20px;
-      font-size: 0.75rem;
+      padding: 3px 10px 3px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
       font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--soft);
+      color: var(--ink-2);
     }
-    .status-idle { background: #374151; color: #9ca3af; }
-    .status-active { background: #064e3b; color: #34d399; }
-    .status-loading { background: #1e3a5f; color: #60a5fa; }
+    .status-badge::before {
+      content: '';
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: var(--ink-3);
+    }
+    .status-active { color: var(--ink); }
+    .status-active::before { background: var(--pink); box-shadow: 0 0 0 3px var(--pink-soft); }
+    .status-loading::before { background: var(--ink); animation: pulse 1s infinite; }
+    @keyframes pulse { 50% { opacity: 0.25; } }
 
+    /* ───────── Layout ───────── */
     .main-area {
       flex: 1;
       display: grid;
@@ -106,44 +147,98 @@
       grid-template-rows: 1fr auto;
       gap: 0;
       overflow: hidden;
+      min-height: 0;
+    }
+
+    .stage {
+      grid-row: 1 / 2;
+      grid-column: 1 / 2;
+      position: relative;
+      background: var(--sky);
+      min-height: 0;
     }
 
     #three-canvas {
-      grid-row: 1 / 2;
-      grid-column: 1 / 2;
       width: 100%;
       height: 100%;
       display: block;
     }
 
+    .stage-hint {
+      position: absolute;
+      left: 16px; bottom: 14px;
+      font-size: 0.7rem;
+      color: var(--ink-2);
+      background: rgba(255,255,255,0.85);
+      padding: 4px 10px;
+      border-radius: 999px;
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+    }
+    .stage-hint b { color: var(--pink-text); font-weight: 600; }
+
+    .stage.drag-over::after {
+      content: 'Suelta aquí: .vrm · imagen · .hdr';
+      position: absolute; inset: 14px;
+      border: 1.5px dashed var(--pink);
+      border-radius: 14px;
+      background: rgba(245,154,243,0.18);
+      color: var(--ink);
+      font-weight: 600;
+      display: flex; align-items: center; justify-content: center;
+      pointer-events: none;
+    }
+
+    /* ───────── Side panel ───────── */
     .side-panel {
       grid-row: 1 / 3;
       grid-column: 2 / 3;
-      background: #111128;
-      border-left: 1px solid #2d2d5e;
+      background: var(--bg);
+      border-left: 1px solid var(--line);
       display: flex;
       flex-direction: column;
       overflow-y: auto;
     }
+    .side-panel::-webkit-scrollbar { width: 6px; }
+    .side-panel::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 3px; }
 
     .panel-section {
-      padding: 16px;
-      border-bottom: 1px solid #1e1e3f;
+      padding: 16px 18px;
+      border-bottom: 1px solid var(--line);
     }
 
     .panel-section h3 {
-      font-size: 0.8rem;
+      font-size: 0.66rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--ink);
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .panel-section h3::before {
+      content: '';
+      width: 14px; height: 2px;
+      background: var(--pink);
+      display: inline-block;
+    }
+
+    .sub-title {
+      font-size: 0.68rem;
+      color: var(--ink-3);
       text-transform: uppercase;
       letter-spacing: 0.08em;
-      color: #7c3aed;
-      margin-bottom: 10px;
+      margin: 14px 0 6px;
     }
 
     .webcam-container {
       position: relative;
       border-radius: 8px;
       overflow: hidden;
-      background: #000;
+      background: var(--soft);
+      aspect-ratio: 4 / 3;
     }
 
     #webcam {
@@ -164,47 +259,50 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 4px 0;
-      font-size: 0.78rem;
-      border-bottom: 1px solid #1a1a3a;
+      padding: 5px 0;
+      font-size: 0.76rem;
+      border-bottom: 1px solid var(--line);
     }
+    .info-row:last-child { border-bottom: none; }
+    .info-label { color: var(--ink-2); }
+    .info-value { color: var(--ink); font-weight: 600; }
 
-    .info-label { color: #7c8db5; }
-    .info-value { color: #a78bfa; font-weight: 600; }
-
-    .slider-row {
-      margin: 8px 0;
-    }
+    .slider-row { margin: 10px 0; }
     .slider-row label {
       display: flex;
       justify-content: space-between;
-      font-size: 0.75rem;
-      color: #7c8db5;
+      font-size: 0.74rem;
+      color: var(--ink-2);
       margin-bottom: 4px;
     }
-    .slider-row input[type=range] {
+    .slider-row label span:last-child { color: var(--ink); font-variant-numeric: tabular-nums; }
+    .slider-row input[type=range] { width: 100%; accent-color: var(--pink); }
+
+    select {
       width: 100%;
-      accent-color: #7c3aed;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--bg);
+      color: var(--ink);
+      border: 1px solid var(--line-2);
+      font-size: 0.76rem;
+      font-family: inherit;
     }
+    select:focus { outline: none; border-color: var(--pink); }
 
     .toggle-row {
       display: flex;
       justify-content: space-between;
       align-items: center;
       padding: 5px 0;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
     }
 
-    .toggle {
-      position: relative;
-      width: 36px;
-      height: 20px;
-    }
+    .toggle { position: relative; width: 32px; height: 18px; }
     .toggle input { display: none; }
     .toggle-slider {
-      position: absolute;
-      inset: 0;
-      background: #374151;
+      position: absolute; inset: 0;
+      background: var(--line-2);
       border-radius: 20px;
       cursor: pointer;
       transition: 0.2s;
@@ -212,67 +310,116 @@
     .toggle-slider:before {
       content: '';
       position: absolute;
-      width: 14px; height: 14px;
+      width: 12px; height: 12px;
       left: 3px; top: 3px;
-      background: white;
+      background: #fff;
       border-radius: 50%;
       transition: 0.2s;
     }
-    .toggle input:checked + .toggle-slider { background: #7c3aed; }
-    .toggle input:checked + .toggle-slider:before { transform: translateX(16px); }
+    .toggle input:checked + .toggle-slider { background: var(--pink); }
+    .toggle input:checked + .toggle-slider:before { transform: translateX(14px); }
 
     .bottom-bar {
       grid-row: 2 / 3;
       grid-column: 1 / 2;
-      background: #0d0d1a;
-      border-top: 1px solid #1e1e3f;
-      padding: 8px 16px;
+      background: var(--bg);
+      border-top: 1px solid var(--line);
+      padding: 7px 18px;
       display: flex;
       align-items: center;
-      gap: 16px;
-      font-size: 0.75rem;
-      color: #4a5568;
+      gap: 12px;
+      font-size: 0.7rem;
+      color: var(--ink-3);
     }
+    .bottom-bar .sep { color: var(--line-2); }
 
     .drop-zone {
-      border: 2px dashed #3d2d8a;
-      border-radius: 10px;
-      padding: 20px;
+      border: 1px dashed var(--line-2);
+      border-radius: 8px;
+      padding: 16px 12px;
       text-align: center;
       cursor: pointer;
-      transition: all 0.2s;
-      font-size: 0.82rem;
-      color: #7c8db5;
+      transition: all 0.15s;
+      font-size: 0.76rem;
+      color: var(--ink-2);
+      line-height: 1.5;
     }
+    .drop-zone strong { color: var(--ink); }
     .drop-zone:hover, .drop-zone.drag-over {
-      border-color: #7c3aed;
-      background: rgba(124,58,237,0.08);
-      color: #a78bfa;
+      border-color: var(--pink);
+      background: rgba(245,154,243,0.14);
+      color: var(--pink-text);
     }
+    .drop-zone:hover strong, .drop-zone.drag-over strong { color: var(--pink-text); }
     .drop-zone input { display: none; }
+    .drop-name { margin-top: 6px; color: var(--ink); font-weight: 600; font-size: 0.74rem; }
 
-    #log {
+    /* ───────── Mundo ───────── */
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+    .btn-row.two { grid-template-columns: 1fr 1fr; }
+    .btn-row .btn { padding: 7px 4px; text-align: center; }
+
+    .world-list {
+      margin-top: 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    .world-list:empty::before {
+      content: 'Sin objetos todavía';
+      display: block;
+      padding: 10px 12px;
       font-size: 0.72rem;
-      color: #4a5a7a;
+      color: var(--ink-3);
+    }
+    .world-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      font-size: 0.74rem;
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
+    }
+    .world-item:last-child { border-bottom: none; }
+    .world-item:hover { background: var(--soft); }
+    .world-item.selected { background: var(--pink-soft); }
+    .world-item .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: none; }
+    .world-item.selected .dot { background: var(--pink); }
+    .world-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .world-item .del {
+      border: none; background: none; cursor: pointer;
+      font-size: 1rem; line-height: 1; color: var(--ink-3);
+      padding: 0 2px;
+    }
+    .world-item .del:hover { color: var(--pink-text); }
+
+    .mode-row { display: flex; gap: 6px; margin-top: 8px; }
+    .mode-row .btn { flex: 1; padding: 5px 0; }
+
+    .hidden { display: none !important; }
+
+    /* ───────── Log ───────── */
+    #log {
+      font-size: 0.68rem;
+      color: var(--ink-2);
       max-height: 90px;
       overflow-y: auto;
-      font-family: monospace;
-      background: #090910;
+      font-family: 'JetBrains Mono', 'Consolas', monospace;
+      background: var(--soft);
       border-radius: 6px;
-      padding: 6px;
+      padding: 8px;
     }
-    #log .log-ok { color: #34d399; }
-    #log .log-err { color: #f87171; }
-    #log .log-info { color: #60a5fa; }
+    #log .log-ok { color: var(--ink); }
+    #log .log-err { color: var(--pink-text); }
+    #log .log-info { color: var(--ink-2); }
 
-    .fps-counter {
-      font-weight: 700;
-      color: #34d399;
-    }
+    .fps-counter { font-weight: 700; color: var(--ink); }
 
     @media (max-width: 768px) {
-      .main-area { grid-template-columns: 1fr; grid-template-rows: 1fr 300px auto; }
-      .side-panel { grid-row: 2/3; grid-column: 1/2; border-left: none; border-top: 1px solid #2d2d5e; }
+      .main-area { grid-template-columns: 1fr; grid-template-rows: 1fr 340px auto; }
+      .side-panel { grid-row: 2/3; grid-column: 1/2; border-left: none; border-top: 1px solid var(--line); }
       .bottom-bar { grid-row: 3/4; }
     }
   </style>
@@ -280,36 +427,109 @@
 <body>
 
 <header>
-  <h1>🎭 VRM Motion Capture</h1>
+  <h1>VRM Motion Capture</h1>
   <div class="controls">
-    <button class="btn btn-primary" id="btn-load-vrm">📂 Cargar VRM</button>
-    <button class="btn btn-primary" id="btn-demo-vrm" style="background:linear-gradient(135deg,#4f46e5,#7c3aed)">⚡ Avatar Demo</button>
-    <button class="btn btn-success" id="btn-camera" disabled>📷 Iniciar Cámara</button>
-    <button class="btn btn-danger" id="btn-stop" disabled>⏹ Detener</button>
-    <span class="status-badge status-idle" id="status-badge">Cargando demo...</span>
+    <button class="btn btn-primary" id="btn-load-vrm">Cargar VRM</button>
+    <button class="btn" id="btn-demo-vrm">Avatar Demo</button>
+    <button class="btn btn-success" id="btn-camera" disabled>Iniciar cámara</button>
+    <button class="btn btn-danger" id="btn-stop" disabled>Detener</button>
+    <span class="status-badge status-idle" id="status-badge">Cargando demo…</span>
   </div>
 </header>
 
 <div class="main-area">
-  <!-- THREE.JS canvas ocupa el espacio principal -->
-  <canvas id="three-canvas"></canvas>
+  <!-- Escena 3D -->
+  <div class="stage" id="stage">
+    <canvas id="three-canvas"></canvas>
+    <div class="stage-hint">Arrastra <b>.vrm</b>, <b>imágenes</b> o <b>.hdr</b> a la escena</div>
+  </div>
 
   <!-- Panel lateral -->
   <div class="side-panel">
 
     <!-- Cargar modelo -->
     <div class="panel-section">
-      <h3>📦 Modelo VRM</h3>
+      <h3>Modelo VRM</h3>
       <div class="drop-zone" id="drop-zone">
         <input type="file" id="vrm-input" accept=".vrm" />
         <div>Arrastra tu .vrm aquí<br>o <strong>haz clic</strong> para seleccionar</div>
-        <div id="model-name" style="margin-top:6px;color:#a78bfa;font-weight:600;"></div>
+        <div id="model-name" class="drop-name"></div>
+      </div>
+    </div>
+
+    <!-- Mundo -->
+    <div class="panel-section">
+      <h3>Mundo</h3>
+
+      <input type="file" id="image-input" accept="image/*" multiple class="hidden" />
+      <input type="file" id="hdr-input" accept=".hdr,.exr" class="hidden" />
+      <input type="file" id="floor-input" accept="image/*" class="hidden" />
+
+      <div class="btn-row">
+        <button class="btn btn-sm" id="btn-add-image">+ Imagen</button>
+        <button class="btn btn-sm" id="btn-add-hdr">+ HDR</button>
+        <button class="btn btn-sm" id="btn-add-floor">+ Suelo</button>
+      </div>
+
+      <div class="sub-title">Objetos</div>
+      <div class="world-list" id="world-list"></div>
+
+      <div class="mode-row hidden" id="transform-modes">
+        <button class="btn btn-sm active" data-mode="translate">Mover</button>
+        <button class="btn btn-sm" data-mode="rotate">Rotar</button>
+        <button class="btn btn-sm" data-mode="scale">Escalar</button>
+      </div>
+
+      <!-- Suelo con imagen -->
+      <div id="floor-controls" class="hidden">
+        <div class="sub-title">Suelo con imagen</div>
+        <div class="slider-row">
+          <label><span>Tamaño</span><span id="floor-size-val">8 m</span></label>
+          <input type="range" id="floor-size" min="2" max="40" step="1" value="8" />
+        </div>
+        <div class="slider-row">
+          <label><span>Repetición (mosaico)</span><span id="floor-tiles-val">1×</span></label>
+          <input type="range" id="floor-tiles" min="1" max="20" step="1" value="1" />
+        </div>
+        <button class="btn btn-sm btn-block" id="btn-remove-floor">Quitar suelo</button>
+      </div>
+
+      <!-- HDR -->
+      <div id="hdr-controls" class="hidden">
+        <div class="sub-title">Entorno HDR</div>
+        <div class="toggle-row">
+          <span>Usar como fondo</span>
+          <label class="toggle"><input type="checkbox" id="hdr-background" checked /><span class="toggle-slider"></span></label>
+        </div>
+        <div class="slider-row">
+          <label><span>Intensidad</span><span id="hdr-intensity-val">1.0</span></label>
+          <input type="range" id="hdr-intensity" min="0" max="3" step="0.1" value="1" />
+        </div>
+        <div class="slider-row">
+          <label><span>Rotación</span><span id="hdr-rotation-val">0°</span></label>
+          <input type="range" id="hdr-rotation" min="0" max="360" step="1" value="0" />
+        </div>
+        <button class="btn btn-sm btn-block" id="btn-remove-hdr">Quitar HDR</button>
+      </div>
+
+      <div class="sub-title">Escena</div>
+      <div class="toggle-row">
+        <span>Fondo oscuro</span>
+        <label class="toggle"><input type="checkbox" id="dark-bg" /><span class="toggle-slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <span>Mostrar grilla</span>
+        <label class="toggle"><input type="checkbox" id="show-grid" checked /><span class="toggle-slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <span>Sombras</span>
+        <label class="toggle"><input type="checkbox" id="show-shadows" checked /><span class="toggle-slider"></span></label>
       </div>
     </div>
 
     <!-- Webcam -->
     <div class="panel-section">
-      <h3>📹 Webcam + Landmarks</h3>
+      <h3>Webcam + Landmarks</h3>
       <div class="webcam-container">
         <video id="webcam" autoplay muted playsinline></video>
         <canvas id="overlay-canvas"></canvas>
@@ -318,9 +538,9 @@
 
     <!-- Stats -->
     <div class="panel-section">
-      <h3>📊 Estado</h3>
+      <h3>Estado</h3>
       <div class="info-row">
-        <span class="info-label">FPS Cámara</span>
+        <span class="info-label">FPS cámara</span>
         <span class="info-value fps-counter" id="cam-fps">—</span>
       </div>
       <div class="info-row">
@@ -343,7 +563,7 @@
 
     <!-- Ajustes -->
     <div class="panel-section">
-      <h3>⚙️ Ajustes</h3>
+      <h3>Ajustes</h3>
       <div class="slider-row">
         <label><span>Suavizado</span><span id="smooth-val">0.40</span></label>
         <input type="range" id="smooth" min="0" max="0.85" step="0.05" value="0.40" />
@@ -354,7 +574,7 @@
       </div>
       <div class="slider-row">
         <label><span>Calidad tracking</span></label>
-        <select id="model-complexity" style="width:100%;padding:5px 8px;border-radius:6px;background:#1a1a3e;color:#e0e0ff;border:1px solid #3d2d8a;font-size:0.78rem;">
+        <select id="model-complexity">
           <option value="0" selected>Rápida (más FPS)</option>
           <option value="1">Precisa (más detalle)</option>
         </select>
@@ -387,17 +607,17 @@
 
     <!-- Log -->
     <div class="panel-section">
-      <h3>🗒 Log</h3>
+      <h3>Log</h3>
       <div id="log"></div>
     </div>
 
   </div>
 
   <div class="bottom-bar">
-    <span>VRM MoCap v2.0</span>
-    <span>•</span>
-    <span>Powered by Kalidokit + MediaPipe + Three.js + @pixiv/three-vrm</span>
-    <span style="margin-left:auto">▲ fps render: <span id="render-fps" class="fps-counter">—</span></span>
+    <span>VRM MoCap v3.0</span>
+    <span class="sep">/</span>
+    <span>Kalidokit · MediaPipe · Three.js · three-vrm</span>
+    <span style="margin-left:auto">render <span id="render-fps" class="fps-counter">—</span> fps</span>
   </div>
 </div>
 

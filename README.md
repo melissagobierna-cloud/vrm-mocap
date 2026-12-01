@@ -15,6 +15,12 @@ Captura movimiento de tu cuerpo con la webcam y sincronízalo en tiempo real con
 - 👁 **Tracking de iris** — sigue la mirada del usuario
 - ⚙️ **Ajustes en tiempo real** — suavizado, escala de mirada, toggles
 - 🎬 **Overlay esqueleto** — visualiza los landmarks en la webcam
+- 🖤🤍💗 **Interfaz minimalista** — blanco y negro con detalles rosas (fondo oscuro opcional)
+- 🖼 **Mundo editable** — añade imágenes flotantes (mover / rotar / escalar con el gizmo; teclas `W` `E` `R`, `Supr` para borrar)
+- 🌅 **Entornos HDR** — carga `.hdr` / `.exr` como fondo e iluminación, con intensidad y rotación
+- 🟫 **Suelo con imagen** — plano en el suelo con tu imagen, tamaño ajustable y modo mosaico
+- 🧍 **Movimiento mejorado** — filtro One-Euro (menos temblor, sin retraso), hombros que acompañan al brazo, torso en 3 huesos, dedos que se relajan, respiración y parpadeo en reposo
+- 📥 **Arrastrar y soltar** — suelta un `.vrm`, una imagen o un `.hdr` directamente sobre la escena
 
 ---
 

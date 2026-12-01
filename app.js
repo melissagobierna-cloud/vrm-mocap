@@ -6,6 +6,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { VRMLoaderPlugin, VRMUtils, VRMExpressionPresetName, VRMHumanBoneName } from '@pixiv/three-vrm';
 import * as Kalidokit from 'kalidokit';
 
@@ -37,6 +40,89 @@ let renderFpsCounter = 0, renderFpsTimer = performance.now();
 const scalarSmooth = {};
 const clock = new THREE.Clock();
 
+// ─── Mundo (objetos, HDR, suelo) ──────────────────────────────────────────────
+let transformControls = null;
+let gridHelper = null;
+let shadowPlane = null;
+let dirLight = null;
+let darkBackground = false;
+let showShadows = true;
+let hdrTexture = null;
+let hdrAsBackground = true;
+let floorMesh = null;
+let floorTexture = null;
+let floorSize = 8;
+let floorTiles = 1;
+let selectedItem = null;
+const worldItems = [];            // { id, name, mesh }
+let worldItemCounter = 0;
+const textureLoader = new THREE.TextureLoader();
+
+const BG_LIGHT = 0x9ADDF5;
+const BG_DARK = 0x0b0b0b;
+
+// ─── Filtro One-Euro (suavizado adaptativo: quieto = estable, rápido = sin retraso) ───
+class OneEuro {
+  constructor(cfg) {
+    this.cfg = cfg;        // { minCutoff, beta, dCutoff } compartido y editable en vivo
+    this.x = null;
+    this.dx = 0;
+    this.t = null;
+  }
+  static alpha(cutoff, dt) {
+    const tau = 1 / (2 * Math.PI * cutoff);
+    return 1 / (1 + tau / dt);
+  }
+  filter(value, t) {
+    if (this.t === null) {
+      this.x = value; this.dx = 0; this.t = t;
+      return value;
+    }
+    const dt = Math.max(1e-3, t - this.t);
+    this.t = t;
+    const dxRaw = (value - this.x) / dt;
+    this.dx += OneEuro.alpha(this.cfg.dCutoff, dt) * (dxRaw - this.dx);
+    const cutoff = this.cfg.minCutoff + this.cfg.beta * Math.abs(this.dx);
+    this.x += OneEuro.alpha(cutoff, dt) * (value - this.x);
+    return this.x;
+  }
+}
+
+// Parámetros por tipo de señal (minCutoff se recalcula con el slider de suavizado)
+const filterCfg = {
+  pose3d: { minCutoff: 1.7, beta: 12, dCutoff: 1 },   // metros
+  pose2d: { minCutoff: 1.7, beta: 6,  dCutoff: 1 },   // coords normalizadas
+  hand:   { minCutoff: 2.5, beta: 10, dCutoff: 1 },   // coords normalizadas
+  head:   { minCutoff: 1.7, beta: 2,  dCutoff: 1 },   // radianes
+};
+const landmarkFilters = {};   // nombre -> array de {x,y,z} filtros
+const headFilters = {};       // x/y/z
+
+function updateFilterParams() {
+  // smoothFactor 0 → casi sin filtro, 0.85 → muy suave
+  const t = THREE.MathUtils.clamp(smoothFactor / 0.85, 0, 1);
+  const base = smoothFactor <= 0.01 ? 1000 : 6 * Math.pow(0.07, t);
+  filterCfg.pose3d.minCutoff = base;
+  filterCfg.pose2d.minCutoff = base;
+  filterCfg.hand.minCutoff = base * 1.5;
+  filterCfg.head.minCutoff = base;
+}
+
+function filterLandmarks(key, landmarks, t, cfg) {
+  if (!landmarks) { delete landmarkFilters[key]; return null; }
+  let fs = landmarkFilters[key];
+  if (!fs || fs.length !== landmarks.length) {
+    fs = landmarks.map(() => ({ x: new OneEuro(cfg), y: new OneEuro(cfg), z: new OneEuro(cfg) }));
+    landmarkFilters[key] = fs;
+  }
+  return landmarks.map((p, i) => ({
+    x: fs[i].x.filter(p.x, t),
+    y: fs[i].y.filter(p.y, t),
+    z: fs[i].z.filter(p.z ?? 0, t),
+    visibility: p.visibility
+  }));
+}
+
 // ─── Log helper ───────────────────────────────────────────────────────────────
 const logEl = document.getElementById('log');
 function log(msg, type = 'info') {
@@ -58,23 +144,48 @@ function initThree() {
   const canvas = document.getElementById('three-canvas');
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setClearColor(0x0d0d1a, 1);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0d0d1a);
-  scene.fog = new THREE.Fog(0x0d0d1a, 8, 20);
+  scene.background = new THREE.Color(BG_LIGHT);
+  scene.fog = new THREE.Fog(BG_LIGHT, 10, 30);
 
-  const grid = new THREE.GridHelper(10, 20, 0x2d2d5e, 0x1a1a3e);
-  scene.add(grid);
+  gridHelper = new THREE.GridHelper(10, 20, 0xF59AF3, 0xd2f0fb);
+  gridHelper.position.y = 0.001;
+  gridHelper.material.transparent = true;
+  gridHelper.material.opacity = 0.55;
+  scene.add(gridHelper);
 
-  const ambLight = new THREE.AmbientLight(0xffffff, 0.75);
+  const ambLight = new THREE.AmbientLight(0xffffff, 0.8);
   scene.add(ambLight);
-  const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
+  dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
   dirLight.position.set(1.5, 3, 3);
+  dirLight.castShadow = true;
+  dirLight.shadow.mapSize.set(2048, 2048);
+  dirLight.shadow.camera.left = -3;
+  dirLight.shadow.camera.right = 3;
+  dirLight.shadow.camera.top = 3;
+  dirLight.shadow.camera.bottom = -3;
+  dirLight.shadow.camera.near = 0.5;
+  dirLight.shadow.camera.far = 10;
+  dirLight.shadow.bias = -0.0004;
+  dirLight.shadow.radius = 4;
   scene.add(dirLight);
-  const fillLight = new THREE.DirectionalLight(0x818cf8, 0.45);
+  const fillLight = new THREE.DirectionalLight(0xfbd9fa, 0.35);
   fillLight.position.set(-2.5, 1.5, -2);
   scene.add(fillLight);
+
+  // Plano invisible que solo recibe sombra (funciona sobre grilla y sobre el suelo con imagen)
+  shadowPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 40),
+    new THREE.ShadowMaterial({ opacity: 0.18 })
+  );
+  shadowPlane.rotation.x = -Math.PI / 2;
+  shadowPlane.position.y = 0.003;
+  shadowPlane.receiveShadow = true;
+  shadowPlane.renderOrder = 10;
+  scene.add(shadowPlane);
 
   camera3D = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
   camera3D.position.set(0, 1.35, 2.5);
@@ -85,8 +196,15 @@ function initThree() {
   controls.dampingFactor = 0.08;
   controls.update();
 
+  // Gizmo para mover / rotar / escalar objetos del mundo
+  transformControls = new TransformControls(camera3D, renderer.domElement);
+  transformControls.setSize(0.7);
+  transformControls.addEventListener('dragging-changed', (e) => { controls.enabled = !e.value; });
+  scene.add(transformControls.getHelper());
+
   resizeRenderer();
   window.addEventListener('resize', resizeRenderer);
+  initWorldPicking(renderer.domElement);
   log('Three.js inicializado', 'ok');
 }
 
@@ -126,6 +244,9 @@ async function loadVRM(url, name = '') {
 
     isVRM1 = vrm.meta?.metaVersion === '1';
     scene.add(vrm.scene);
+    vrm.scene.traverse((o) => {
+      if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; }
+    });
 
     // Posicionar en el suelo
     const box = new THREE.Box3().setFromObject(vrm.scene);
@@ -160,6 +281,15 @@ function applyRestPose() {
   if (!vrm) return;
   rigRotation(VRMHumanBoneName.LeftUpperArm, { x: 0, y: 0, z: 1.25 }, 1, 1);
   rigRotation(VRMHumanBoneName.RightUpperArm, { x: 0, y: 0, z: -1.25 }, 1, 1);
+  const zero = { x: 0, y: 0, z: 0 };
+  for (const b of [
+    VRMHumanBoneName.LeftShoulder, VRMHumanBoneName.RightShoulder,
+    VRMHumanBoneName.LeftLowerArm, VRMHumanBoneName.RightLowerArm,
+    VRMHumanBoneName.LeftHand, VRMHumanBoneName.RightHand,
+    VRMHumanBoneName.Neck, VRMHumanBoneName.Head
+  ]) rigRotation(b, zero, 1, 1);
+  relaxFingers('Left', 1);
+  relaxFingers('Right', 1);
 }
 
 // ─── MediaPipe Holistic ───────────────────────────────────────────────────────
@@ -242,7 +372,7 @@ function applyMirrorPreview() {
 
 // ─── MediaPipe Results ────────────────────────────────────────────────────────
 function onResults(results) {
-  holisticResults = results;
+  holisticResults = buildFilteredResults(results);
 
   if (!overlayCanvas || !videoEl || !videoEl.videoWidth) return;
   if (overlayCanvas.width !== videoEl.videoWidth) {
@@ -260,18 +390,55 @@ function onResults(results) {
 
   if (showSkeleton && window.drawConnectors && window.drawLandmarks) {
     if (results.poseLandmarks) {
-      window.drawConnectors(overlayCtx, results.poseLandmarks, window.POSE_CONNECTIONS, { color: '#7c3aed', lineWidth: 2 });
-      window.drawLandmarks(overlayCtx, results.poseLandmarks, { color: '#a78bfa', lineWidth: 1, radius: 2 });
+      window.drawConnectors(overlayCtx, results.poseLandmarks, window.POSE_CONNECTIONS, { color: '#ffffff', lineWidth: 2 });
+      window.drawLandmarks(overlayCtx, results.poseLandmarks, { color: '#F59AF3', lineWidth: 1, radius: 2 });
     }
     if (results.leftHandLandmarks) {
-      window.drawConnectors(overlayCtx, results.leftHandLandmarks, window.HAND_CONNECTIONS, { color: '#059669', lineWidth: 2 });
+      window.drawConnectors(overlayCtx, results.leftHandLandmarks, window.HAND_CONNECTIONS, { color: '#F59AF3', lineWidth: 2 });
     }
     if (results.rightHandLandmarks) {
-      window.drawConnectors(overlayCtx, results.rightHandLandmarks, window.HAND_CONNECTIONS, { color: '#0891b2', lineWidth: 2 });
+      window.drawConnectors(overlayCtx, results.rightHandLandmarks, window.HAND_CONNECTIONS, { color: '#F59AF3', lineWidth: 2 });
     }
   }
 
   overlayCtx.restore();
+}
+
+/**
+ * Filtra los landmarks una sola vez por frame de cámara (con su timestamp real)
+ * y resuelve la cara aquí, para que el filtro One-Euro trabaje con datos nuevos
+ * y no con el mismo frame repetido a 60 fps.
+ */
+function buildFilteredResults(results) {
+  const t = performance.now() / 1000;
+  updateFilterParams();
+
+  const world = results.za || results.poseWorldLandmarks;
+  const out = {
+    poseLandmarks: filterLandmarks('pose2d', results.poseLandmarks, t, filterCfg.pose2d),
+    poseWorldLandmarks: filterLandmarks('pose3d', world, t, filterCfg.pose3d),
+    leftHandLandmarks: filterLandmarks('lh', results.leftHandLandmarks, t, filterCfg.hand),
+    rightHandLandmarks: filterLandmarks('rh', results.rightHandLandmarks, t, filterCfg.hand),
+    faceLandmarks: results.faceLandmarks,
+    faceRig: null
+  };
+
+  if (results.faceLandmarks && videoEl?.videoWidth) {
+    // Kalidokit.Face.solve escala el array in-place con runtime='mediapipe': clonamos
+    const faceCopy = results.faceLandmarks.map(p => ({ x: p.x, y: p.y, z: p.z }));
+    const rig = Kalidokit.Face.solve(faceCopy, { runtime: 'mediapipe', video: videoEl });
+    if (rig) {
+      for (const k of ['x', 'y', 'z']) {
+        if (!headFilters[k]) headFilters[k] = new OneEuro(filterCfg.head);
+        rig.head[k] = headFilters[k].filter(rig.head[k], t);
+      }
+      out.faceRig = rig;
+    }
+  } else {
+    delete headFilters.x; delete headFilters.y; delete headFilters.z;
+  }
+
+  return out;
 }
 
 // ─── Helpers de rotación y suavizado (VRM 0.x y VRM 1.0) ─────────────────────
@@ -281,8 +448,9 @@ const _tmpVec3 = new THREE.Vector3();
 
 function getSlerpAlpha(delta) {
   if (smoothFactor <= 0.01) return 1;
-  // Mapea smoothFactor [0..0.85] -> velocidad angular [28..3.5] independiente de FPS
-  const speed = Math.max(2.5, (1 - smoothFactor) * 32);
+  // Segunda etapa de suavizado (interpola entre frames de cámara a 30 fps → 60 fps).
+  // El filtro One-Euro ya quitó el jitter de los landmarks, así que aquí es más ligera.
+  const speed = Math.max(10, (1 - smoothFactor) * 48);
   return Math.min(1, 1 - Math.exp(-speed * delta));
 }
 
@@ -449,6 +617,13 @@ function solveArmAndWrist3D(pose3dRaw, pose2dRaw, side, mpSide, handBasis, delta
     }
   }
 
+  // 0. Clavícula: el hombro sube un poco cuando el brazo se eleva (más natural).
+  // Convención Kalidokit/VRM0 en rigRotation: Left sube con z<0, Right con z>0.
+  const shoulderBone = side === 'Left' ? VRMHumanBoneName.LeftShoulder : VRMHumanBoneName.RightShoulder;
+  const lift = THREE.MathUtils.clamp((dUpper.y + 0.2) / 1.2, 0, 1) * 0.35;
+  rigRotation(shoulderBone, { x: 0, y: 0, z: side === 'Left' ? -lift : lift }, 1, delta);
+  vrm.scene.updateMatrixWorld(true);
+
   // 1. Brazo superior: alinea restDir hacia dUpper en mundo
   const qUpperTarget = new THREE.Quaternion()
     .setFromUnitVectors(restDir, dUpper)
@@ -587,6 +762,20 @@ function solveFingers3D(handBasis, side, delta) {
   );
 }
 
+/** Mano fuera de cámara: los dedos vuelven suavemente a una curvatura relajada */
+function relaxFingers(side, delta) {
+  if (!vrm) return;
+  const flexSign = side === 'Left' ? -1 : 1;
+  for (const f of FINGER_SPECS) {
+    applyFingerRigEuler(VRMHumanBoneName[`${side}${f.name}Proximal`], 0, 0, 0.22 * flexSign, delta);
+    applyFingerRigEuler(VRMHumanBoneName[`${side}${f.name}Intermediate`], 0, 0, 0.28 * flexSign, delta);
+    applyFingerRigEuler(VRMHumanBoneName[`${side}${f.name}Distal`], 0, 0, 0.15 * flexSign, delta);
+  }
+  applyFingerRigEuler(VRMHumanBoneName[`${side}ThumbProximal`], 0, 0, 0.1 * flexSign, delta);
+  applyFingerRigEuler(VRMHumanBoneName[`${side}ThumbIntermediate`], 0, 0, 0.1 * flexSign, delta);
+  applyFingerRigEuler(VRMHumanBoneName[`${side}ThumbDistal`], 0, 0, 0.1 * flexSign, delta);
+}
+
 // ─── Espejado de Landmarks (cuando Modo Espejo está desactivado) ───────────────
 const POSE_SWAP_PAIRS = [
   [1, 4], [2, 5], [3, 6], [7, 8], [9, 10],
@@ -624,6 +813,8 @@ function animate() {
 
   if (vrm && holisticResults) {
     updateVRMFromResults(holisticResults, delta);
+  } else if (vrm) {
+    idleUpdate(delta);
   }
 
   if (vrm) vrm.update(delta);
@@ -646,16 +837,8 @@ function updateVRMFromResults(results, delta) {
   const leftHandRaw = results.leftHandLandmarks;
   const rightHandRaw = results.rightHandLandmarks;
 
-  // ── 1. Cara & Cabeza ──
-  let faceRig = null;
-  if (faceRaw && videoEl?.videoWidth) {
-    // Clonamos porque Kalidokit.Face.solve escala el array in-place con runtime='mediapipe'
-    const faceCopy = faceRaw.map(p => ({ x: p.x, y: p.y, z: p.z }));
-    faceRig = Kalidokit.Face.solve(faceCopy, {
-      runtime: 'mediapipe',
-      video: videoEl
-    });
-  }
+  // ── 1. Cara & Cabeza (ya resuelta y filtrada en buildFilteredResults) ──
+  const faceRig = results.faceRig;
 
   if (faceRig) {
     const headRot = { ...faceRig.head };
@@ -663,12 +846,18 @@ function updateVRMFromResults(results, delta) {
       headRot.y = -headRot.y;
       headRot.z = -headRot.z;
     }
-    rigRotation(VRMHumanBoneName.Neck, headRot, 0.35, delta);
-    rigRotation(VRMHumanBoneName.Head, headRot, 0.65, delta);
+    rigRotation(VRMHumanBoneName.Neck, headRot, 0.4, delta);
+    rigRotation(VRMHumanBoneName.Head, headRot, 0.6, delta);
 
     if (syncExpressions) {
       applyFacialExpressions(faceRig, delta);
     }
+  } else {
+    // Sin cara detectada: la cabeza vuelve al centro en vez de quedarse congelada
+    const zero = { x: 0, y: 0, z: 0 };
+    rigRotation(VRMHumanBoneName.Neck, zero, 1, delta * 0.35);
+    rigRotation(VRMHumanBoneName.Head, zero, 1, delta * 0.35);
+    if (syncExpressions) autoBlink(delta);
   }
 
   // ── 2. Calcular bases 3D de manos (si se detectaron) ──
@@ -712,8 +901,15 @@ function updateVRMFromResults(results, delta) {
         rigPosition(VRMHumanBoneName.Hips, { x: 0, y: baseHipsY, z: 0 }, 1, delta);
       }
 
-      rigRotation(VRMHumanBoneName.Spine, poseRig.Spine, 0.55, delta);
-      rigRotation(VRMHumanBoneName.Chest, poseRig.Spine, 0.45, delta);
+      // Torso repartido en 3 huesos (suma 1.0) + respiración sutil
+      const hasUpperChest = !!vrm.humanoid?.getNormalizedBoneNode(VRMHumanBoneName.UpperChest);
+      const breath = Math.sin(clock.elapsedTime * 1.7) * 0.012;
+      const spineRig = poseRig.Spine;
+      rigRotation(VRMHumanBoneName.Spine, spineRig, hasUpperChest ? 0.4 : 0.55, delta);
+      rigRotation(VRMHumanBoneName.Chest, { ...spineRig, x: spineRig.x + breath }, hasUpperChest ? 0.35 : 0.45, delta);
+      if (hasUpperChest) {
+        rigRotation(VRMHumanBoneName.UpperChest, { ...spineRig, x: spineRig.x + breath }, 0.25, delta);
+      }
 
       // Actualizar matriz del torso antes de resolver los brazos en espacio mundo
       vrm.scene.updateMatrixWorld(true);
@@ -749,8 +945,41 @@ function updateVRMFromResults(results, delta) {
   // ── 4. Dedos 3D exactos ──
   if (syncHands) {
     if (rightHandBasis) solveFingers3D(rightHandBasis, 'Right', delta);
+    else relaxFingers('Right', delta);
     if (leftHandBasis) solveFingers3D(leftHandBasis, 'Left', delta);
+    else relaxFingers('Left', delta);
   }
+}
+
+// ─── Animación en reposo (sin cámara): respiración + parpadeo automático ──────
+let nextBlinkAt = 2;
+let blinkStart = -1;
+
+function autoBlink(delta) {
+  if (!vrm?.expressionManager) return;
+  const t = clock.elapsedTime;
+  if (blinkStart < 0 && t >= nextBlinkAt) blinkStart = t;
+  let v = 0;
+  if (blinkStart >= 0) {
+    const p = (t - blinkStart) / 0.18;           // parpadeo de 180 ms
+    if (p >= 1) {
+      blinkStart = -1;
+      nextBlinkAt = t + 2 + Math.random() * 4;
+    } else {
+      v = Math.sin(p * Math.PI);
+    }
+  }
+  setExpressionSafe(VRMExpressionPresetName.Blink, v);
+}
+
+function idleUpdate(delta) {
+  const t = clock.elapsedTime;
+  const breath = Math.sin(t * 1.7) * 0.012;
+  const sway = Math.sin(t * 0.6) * 0.012;
+  rigRotation(VRMHumanBoneName.Spine, { x: breath * 0.6, y: 0, z: sway * 0.5 }, 1, delta);
+  rigRotation(VRMHumanBoneName.Chest, { x: breath, y: 0, z: sway * 0.5 }, 1, delta);
+  rigRotation(VRMHumanBoneName.Head, { x: -breath * 0.5, y: sway, z: 0 }, 1, delta);
+  autoBlink(delta);
 }
 
 // ─── Facial Expressions & LookAt ──────────────────────────────────────────────
@@ -912,6 +1141,338 @@ document.getElementById('sync-legs').addEventListener('change', function () { sy
 document.getElementById('sync-expressions').addEventListener('change', function () { syncExpressions = this.checked; });
 document.getElementById('sync-hands').addEventListener('change', function () { syncHands = this.checked; });
 document.getElementById('sync-eyes').addEventListener('change', function () { syncEyes = this.checked; });
+
+// ─── Mundo: imágenes, HDR y suelo con imagen ──────────────────────────────────
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'];
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+
+const $ = (id) => document.getElementById(id);
+const fileExt = (file) => file.name.split('.').pop().toLowerCase();
+
+function restoreBadge() {
+  setBadge(holistic ? 'Captura activa' : (vrm ? 'Modelo listo' : 'Sin modelo'), vrm ? 'active' : 'idle');
+}
+
+function loadTextureFromFile(file) {
+  const url = URL.createObjectURL(file);
+  return new Promise((resolve, reject) => {
+    textureLoader.load(
+      url,
+      (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        resolve(tex);
+      },
+      undefined,
+      () => reject(new Error(`No se pudo leer la imagen ${file.name}`))
+    );
+  });
+}
+
+/** Punto de entrada único para cualquier archivo soltado o elegido */
+async function handleWorldFile(file, intent = null) {
+  const ext = fileExt(file);
+  try {
+    if (ext === 'vrm') {
+      await loadVRM(URL.createObjectURL(file), file.name);
+    } else if (ext === 'hdr' || ext === 'exr') {
+      await loadHDR(file);
+    } else if (file.type.startsWith('image/') || IMAGE_EXT.includes(ext)) {
+      if (intent === 'floor') await setFloorImage(file);
+      else await addImageProp(file);
+    } else {
+      log(`Formato no soportado: ${file.name}`, 'err');
+    }
+  } catch (err) {
+    log(err.message, 'err');
+  }
+}
+
+// ── Imágenes flotantes ──
+async function addImageProp(file) {
+  const tex = await loadTextureFromFile(file);
+  const aspect = tex.image.width / tex.image.height;
+  const h = 1.2;
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex, transparent: true, alphaTest: 0.01, side: THREE.DoubleSide, toneMapped: false
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(h * aspect, h), mat);
+  const n = worldItems.length;
+  mesh.position.set(-1.2 + (n % 4) * 0.8, h / 2, -1 - Math.floor(n / 4) * 0.05);
+  scene.add(mesh);
+
+  const item = { id: ++worldItemCounter, name: file.name, mesh };
+  worldItems.push(item);
+  selectItem(item);
+  log(`Imagen añadida: ${file.name}`, 'ok');
+}
+
+function selectItem(item) {
+  selectedItem = item;
+  if (item) {
+    transformControls.attach(item.mesh);
+  } else {
+    transformControls.detach();
+  }
+  $('transform-modes').classList.toggle('hidden', !item);
+  renderWorldList();
+}
+
+function removeItem(item) {
+  if (selectedItem === item) selectItem(null);
+  scene.remove(item.mesh);
+  item.mesh.geometry.dispose();
+  item.mesh.material.map?.dispose();
+  item.mesh.material.dispose();
+  worldItems.splice(worldItems.indexOf(item), 1);
+  renderWorldList();
+  log(`Objeto eliminado: ${item.name}`, 'info');
+}
+
+function renderWorldList() {
+  const list = $('world-list');
+  list.innerHTML = '';
+  for (const item of worldItems) {
+    const row = document.createElement('div');
+    row.className = 'world-item' + (item === selectedItem ? ' selected' : '');
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.name;
+    const del = document.createElement('button');
+    del.className = 'del';
+    del.textContent = '×';
+    del.title = 'Eliminar';
+    del.addEventListener('click', (e) => { e.stopPropagation(); removeItem(item); });
+    row.append(dot, name, del);
+    row.addEventListener('click', () => selectItem(item === selectedItem ? null : item));
+    list.appendChild(row);
+  }
+}
+
+function setTransformMode(mode) {
+  transformControls.setMode(mode);
+  document.querySelectorAll('#transform-modes .btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === mode);
+  });
+}
+
+function initWorldPicking(dom) {
+  let down = null;
+  dom.addEventListener('pointerdown', (e) => {
+    // Si el cursor está sobre un eje del gizmo, no es un "clic de selección"
+    down = transformControls.axis ? null : { x: e.clientX, y: e.clientY };
+  });
+  dom.addEventListener('pointerup', (e) => {
+    if (!down) return;
+    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4;
+    down = null;
+    if (moved || transformControls.dragging) return;
+
+    const rect = dom.getBoundingClientRect();
+    ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera3D);
+    const hits = raycaster.intersectObjects(worldItems.map((i) => i.mesh), false);
+    selectItem(hits.length ? worldItems.find((i) => i.mesh === hits[0].object) : null);
+  });
+}
+
+window.addEventListener('keydown', (e) => {
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+  if (e.key === 'Delete' || e.key === 'Backspace') { if (selectedItem) removeItem(selectedItem); }
+  else if (e.key === 'Escape') selectItem(null);
+  else if (selectedItem && e.key.toLowerCase() === 'w') setTransformMode('translate');
+  else if (selectedItem && e.key.toLowerCase() === 'e') setTransformMode('rotate');
+  else if (selectedItem && e.key.toLowerCase() === 'r') setTransformMode('scale');
+});
+
+// ── Fondo / HDR ──
+function rebuildGrid() {
+  const visible = gridHelper ? gridHelper.visible : true;
+  if (gridHelper) {
+    scene.remove(gridHelper);
+    gridHelper.geometry.dispose();
+    gridHelper.material.dispose();
+  }
+  gridHelper = new THREE.GridHelper(10, 20, 0xF59AF3, darkBackground ? 0x3a3a3a : 0xd2f0fb);
+  gridHelper.position.y = 0.001;
+  gridHelper.material.transparent = true;
+  gridHelper.material.opacity = darkBackground ? 0.8 : 0.55;
+  gridHelper.visible = visible;
+  scene.add(gridHelper);
+}
+
+function applyBackground() {
+  const col = darkBackground ? BG_DARK : BG_LIGHT;
+  if (hdrTexture && hdrAsBackground) {
+    scene.background = hdrTexture;
+    scene.fog = null;
+  } else {
+    scene.background = new THREE.Color(col);
+    scene.fog = new THREE.Fog(col, 10, 30);
+  }
+}
+
+function applyHdrSettings() {
+  const intensity = parseFloat($('hdr-intensity').value);
+  const rot = THREE.MathUtils.degToRad(parseFloat($('hdr-rotation').value));
+  scene.backgroundIntensity = intensity;
+  scene.environmentIntensity = intensity;
+  scene.backgroundRotation.y = rot;
+  scene.environmentRotation.y = rot;
+  $('hdr-intensity-val').textContent = intensity.toFixed(1);
+  $('hdr-rotation-val').textContent = `${Math.round(THREE.MathUtils.radToDeg(rot))}°`;
+}
+
+async function loadHDR(file) {
+  const url = URL.createObjectURL(file);
+  const loader = fileExt(file) === 'exr' ? new EXRLoader() : new RGBELoader();
+  setBadge('Cargando HDR…', 'loading');
+  try {
+    const tex = await loader.loadAsync(url);
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    if (hdrTexture) hdrTexture.dispose();
+    hdrTexture = tex;
+    scene.environment = tex;
+    applyBackground();
+    applyHdrSettings();
+    $('hdr-controls').classList.remove('hidden');
+    log(`HDR cargado: ${file.name}`, 'ok');
+  } catch (err) {
+    log(`Error al cargar HDR: ${err.message}`, 'err');
+  } finally {
+    URL.revokeObjectURL(url);
+    restoreBadge();
+  }
+}
+
+function removeHDR() {
+  scene.environment = null;
+  if (hdrTexture) hdrTexture.dispose();
+  hdrTexture = null;
+  applyBackground();
+  $('hdr-controls').classList.add('hidden');
+  log('HDR eliminado', 'info');
+}
+
+// ── Suelo con imagen ──
+function updateFloor() {
+  if (!floorMesh || !floorTexture) return;
+  const aspect = floorTexture.image.width / floorTexture.image.height;
+  if (floorTiles <= 1) {
+    // Una sola imagen, conservando su proporción
+    const w = aspect >= 1 ? floorSize : floorSize * aspect;
+    const d = aspect >= 1 ? floorSize / aspect : floorSize;
+    floorMesh.scale.set(w, d, 1);
+    floorTexture.repeat.set(1, 1);
+  } else {
+    // Mosaico cuadrado: cada baldosa mantiene la proporción de la imagen
+    floorMesh.scale.set(floorSize, floorSize, 1);
+    floorTexture.repeat.set(floorTiles, floorTiles * aspect);
+  }
+  floorTexture.needsUpdate = true;
+  $('floor-size-val').textContent = `${floorSize} m`;
+  $('floor-tiles-val').textContent = `${floorTiles}×`;
+}
+
+async function setFloorImage(file) {
+  const tex = await loadTextureFromFile(file);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  if (floorTexture) floorTexture.dispose();
+  floorTexture = tex;
+
+  if (!floorMesh) {
+    floorMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = -0.002;
+    scene.add(floorMesh);
+  } else {
+    floorMesh.material.map = tex;
+    floorMesh.material.needsUpdate = true;
+  }
+
+  updateFloor();
+  $('floor-controls').classList.remove('hidden');
+  // La grilla estorba sobre una imagen: se apaga, pero se puede reactivar
+  gridHelper.visible = false;
+  $('show-grid').checked = false;
+  log(`Suelo con imagen: ${file.name}`, 'ok');
+}
+
+function removeFloor() {
+  if (!floorMesh) return;
+  scene.remove(floorMesh);
+  floorMesh.geometry.dispose();
+  floorMesh.material.dispose();
+  floorTexture?.dispose();
+  floorMesh = null;
+  floorTexture = null;
+  $('floor-controls').classList.add('hidden');
+  gridHelper.visible = true;
+  $('show-grid').checked = true;
+  log('Suelo eliminado', 'info');
+}
+
+// ── Eventos de la sección Mundo ──
+$('btn-add-image').addEventListener('click', () => $('image-input').click());
+$('btn-add-hdr').addEventListener('click', () => $('hdr-input').click());
+$('btn-add-floor').addEventListener('click', () => $('floor-input').click());
+
+$('image-input').addEventListener('change', async (e) => {
+  for (const f of e.target.files) await handleWorldFile(f);
+  e.target.value = '';
+});
+$('hdr-input').addEventListener('change', async (e) => {
+  if (e.target.files[0]) await handleWorldFile(e.target.files[0]);
+  e.target.value = '';
+});
+$('floor-input').addEventListener('change', async (e) => {
+  if (e.target.files[0]) await handleWorldFile(e.target.files[0], 'floor');
+  e.target.value = '';
+});
+
+document.querySelectorAll('#transform-modes .btn').forEach((b) => {
+  b.addEventListener('click', () => setTransformMode(b.dataset.mode));
+});
+
+$('floor-size').addEventListener('input', function () { floorSize = parseInt(this.value, 10); updateFloor(); });
+$('floor-tiles').addEventListener('input', function () { floorTiles = parseInt(this.value, 10); updateFloor(); });
+$('btn-remove-floor').addEventListener('click', removeFloor);
+
+$('hdr-intensity').addEventListener('input', applyHdrSettings);
+$('hdr-rotation').addEventListener('input', applyHdrSettings);
+$('hdr-background').addEventListener('change', function () { hdrAsBackground = this.checked; applyBackground(); });
+$('btn-remove-hdr').addEventListener('click', removeHDR);
+
+$('dark-bg').addEventListener('change', function () {
+  darkBackground = this.checked;
+  rebuildGrid();
+  applyBackground();
+});
+$('show-grid').addEventListener('change', function () { gridHelper.visible = this.checked; });
+$('show-shadows').addEventListener('change', function () {
+  showShadows = this.checked;
+  shadowPlane.visible = showShadows;
+  dirLight.castShadow = showShadows;
+});
+
+// Arrastrar y soltar sobre la escena: .vrm, imágenes o .hdr
+const stage = $('stage');
+stage.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.add('drag-over'); });
+stage.addEventListener('dragleave', (e) => { if (e.target === stage || !stage.contains(e.relatedTarget)) stage.classList.remove('drag-over'); });
+stage.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  stage.classList.remove('drag-over');
+  for (const f of e.dataTransfer.files) await handleWorldFile(f);
+});
+// Evita que el navegador abra el archivo si se suelta fuera de las zonas
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => e.preventDefault());
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 initThree();
