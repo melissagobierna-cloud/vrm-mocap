@@ -283,9 +283,10 @@
   <h1>🎭 VRM Motion Capture</h1>
   <div class="controls">
     <button class="btn btn-primary" id="btn-load-vrm">📂 Cargar VRM</button>
+    <button class="btn btn-primary" id="btn-demo-vrm" style="background:linear-gradient(135deg,#4f46e5,#7c3aed)">⚡ Avatar Demo</button>
     <button class="btn btn-success" id="btn-camera" disabled>📷 Iniciar Cámara</button>
     <button class="btn btn-danger" id="btn-stop" disabled>⏹ Detener</button>
-    <span class="status-badge status-idle" id="status-badge">Esperando modelo...</span>
+    <span class="status-badge status-idle" id="status-badge">Cargando demo...</span>
   </div>
 </header>
 
@@ -344,16 +345,31 @@
     <div class="panel-section">
       <h3>⚙️ Ajustes</h3>
       <div class="slider-row">
-        <label><span>Suavizado</span><span id="smooth-val">0.5</span></label>
-        <input type="range" id="smooth" min="0" max="0.99" step="0.01" value="0.5" />
+        <label><span>Suavizado</span><span id="smooth-val">0.40</span></label>
+        <input type="range" id="smooth" min="0" max="0.85" step="0.05" value="0.40" />
       </div>
       <div class="slider-row">
-        <label><span>Escala mirada</span><span id="eye-val">1.0</span></label>
-        <input type="range" id="eye-scale" min="0" max="3" step="0.1" value="1.0" />
+        <label><span>Escala mirada</span><span id="eye-val">1.2</span></label>
+        <input type="range" id="eye-scale" min="0" max="3" step="0.1" value="1.2" />
+      </div>
+      <div class="slider-row">
+        <label><span>Calidad tracking</span></label>
+        <select id="model-complexity" style="width:100%;padding:5px 8px;border-radius:6px;background:#1a1a3e;color:#e0e0ff;border:1px solid #3d2d8a;font-size:0.78rem;">
+          <option value="0" selected>Rápida (más FPS)</option>
+          <option value="1">Precisa (más detalle)</option>
+        </select>
+      </div>
+      <div class="toggle-row">
+        <span>Modo espejo</span>
+        <label class="toggle"><input type="checkbox" id="mirror-mode" checked /><span class="toggle-slider"></span></label>
       </div>
       <div class="toggle-row">
         <span>Mostrar esqueleto</span>
         <label class="toggle"><input type="checkbox" id="show-skeleton" checked /><span class="toggle-slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <span>Seguir piernas</span>
+        <label class="toggle"><input type="checkbox" id="sync-legs" checked /><span class="toggle-slider"></span></label>
       </div>
       <div class="toggle-row">
         <span>Sincronizar expresiones</span>
@@ -378,9 +394,9 @@
   </div>
 
   <div class="bottom-bar">
-    <span>VRM MoCap v1.0</span>
+    <span>VRM MoCap v2.0</span>
     <span>•</span>
-    <span>Powered by MediaPipe + Three.js + @pixiv/three-vrm</span>
+    <span>Powered by Kalidokit + MediaPipe + Three.js + @pixiv/three-vrm</span>
     <span style="margin-left:auto">▲ fps render: <span id="render-fps" class="fps-counter">—</span></span>
   </div>
 </div>
@@ -391,7 +407,8 @@
   "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
     "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
-    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.1.4/lib/three-vrm.module.js"
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.1.4/lib/three-vrm.module.js",
+    "kalidokit": "https://cdn.jsdelivr.net/npm/kalidokit@1.1.5/dist/kalidokit.es.js"
   }
 }
 </script>
