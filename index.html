@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>VRM Avatar Motion Capture</title>
+  <!-- COI Service Worker: habilita SharedArrayBuffer en GitHub Pages -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      // Registra el service worker desde la raíz del sitio
+      const swScope = location.pathname.replace(/\/[^/]*$/, '/');
+      navigator.serviceWorker.register(swScope + 'coi-serviceworker.js', { scope: swScope })
+        .then(reg => {
+          // Si se acaba de instalar, recarga para activar los headers CORS
+          if (reg.installing || reg.waiting) {
+            reg.installing?.addEventListener('statechange', e => {
+              if (e.target.state === 'activated') location.reload();
+            });
+            reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+          }
+        })
+        .catch(err => console.warn('COI SW no pudo registrarse:', err));
+    }
+  </script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0d0d1a;
+      color: #e0e0ff;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: linear-gradient(135deg, #1a1a3e, #2d1b69);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      border-bottom: 1px solid #3d2d8a;
+      flex-wrap: wrap;
+    }
+
+    header h1 {
+      font-size: 1.3rem;
+      font-weight: 700;
+      background: linear-gradient(90deg, #a78bfa, #60a5fa);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .controls {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      padding: 8px 18px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 600;
+      transition: all 0.2s;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #7c3aed, #2563eb);
+      color: white;
+    }
+    .btn-primary:hover { opacity: 0.85; transform: translateY(-1px); }
+
+    .btn-success {
+      background: linear-gradient(135deg, #059669, #0891b2);
+      color: white;
+    }
+    .btn-success:hover { opacity: 0.85; transform: translateY(-1px); }
+
+    .btn-danger {
+      background: linear-gradient(135deg, #dc2626, #b45309);
+      color: white;
+    }
+    .btn-danger:hover { opacity: 0.85; transform: translateY(-1px); }
+
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+
+    .status-badge {
+      padding: 4px 12px;
+      border-radius: 20px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .status-idle { background: #374151; color: #9ca3af; }
+    .status-active { background: #064e3b; color: #34d399; }
+    .status-loading { background: #1e3a5f; color: #60a5fa; }
+
+    .main-area {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 320px;
+      grid-template-rows: 1fr auto;
+      gap: 0;
+      overflow: hidden;
+    }
+
+    #three-canvas {
+      grid-row: 1 / 2;
+      grid-column: 1 / 2;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .side-panel {
+      grid-row: 1 / 3;
+      grid-column: 2 / 3;
+      background: #111128;
+      border-left: 1px solid #2d2d5e;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+
+    .panel-section {
+      padding: 16px;
+      border-bottom: 1px solid #1e1e3f;
+    }
+
+    .panel-section h3 {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #7c3aed;
+      margin-bottom: 10px;
+    }
+
+    .webcam-container {
+      position: relative;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #000;
+    }
+
+    #webcam {
+      width: 100%;
+      display: block;
+      transform: scaleX(-1);
+    }
+
+    #overlay-canvas {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%;
+      height: 100%;
+      transform: scaleX(-1);
+    }
+
+    .info-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 0;
+      font-size: 0.78rem;
+      border-bottom: 1px solid #1a1a3a;
+    }
+
+    .info-label { color: #7c8db5; }
+    .info-value { color: #a78bfa; font-weight: 600; }
+
+    .slider-row {
+      margin: 8px 0;
+    }
+    .slider-row label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.75rem;
+      color: #7c8db5;
+      margin-bottom: 4px;
+    }
+    .slider-row input[type=range] {
+      width: 100%;
+      accent-color: #7c3aed;
+    }
+
+    .toggle-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 5px 0;
+      font-size: 0.8rem;
+    }
+
+    .toggle {
+      position: relative;
+      width: 36px;
+      height: 20px;
+    }
+    .toggle input { display: none; }
+    .toggle-slider {
+      position: absolute;
+      inset: 0;
+      background: #374151;
+      border-radius: 20px;
+      cursor: pointer;
+      transition: 0.2s;
+    }
+    .toggle-slider:before {
+      content: '';
+      position: absolute;
+      width: 14px; height: 14px;
+      left: 3px; top: 3px;
+      background: white;
+      border-radius: 50%;
+      transition: 0.2s;
+    }
+    .toggle input:checked + .toggle-slider { background: #7c3aed; }
+    .toggle input:checked + .toggle-slider:before { transform: translateX(16px); }
+
+    .bottom-bar {
+      grid-row: 2 / 3;
+      grid-column: 1 / 2;
+      background: #0d0d1a;
+      border-top: 1px solid #1e1e3f;
+      padding: 8px 16px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 0.75rem;
+      color: #4a5568;
+    }
+
+    .drop-zone {
+      border: 2px dashed #3d2d8a;
+      border-radius: 10px;
+      padding: 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.2s;
+      font-size: 0.82rem;
+      color: #7c8db5;
+    }
+    .drop-zone:hover, .drop-zone.drag-over {
+      border-color: #7c3aed;
+      background: rgba(124,58,237,0.08);
+      color: #a78bfa;
+    }
+    .drop-zone input { display: none; }
+
+    #log {
+      font-size: 0.72rem;
+      color: #4a5a7a;
+      max-height: 90px;
+      overflow-y: auto;
+      font-family: monospace;
+      background: #090910;
+      border-radius: 6px;
+      padding: 6px;
+    }
+    #log .log-ok { color: #34d399; }
+    #log .log-err { color: #f87171; }
+    #log .log-info { color: #60a5fa; }
+
+    .fps-counter {
+      font-weight: 700;
+      color: #34d399;
+    }
+
+    @media (max-width: 768px) {
+      .main-area { grid-template-columns: 1fr; grid-template-rows: 1fr 300px auto; }
+      .side-panel { grid-row: 2/3; grid-column: 1/2; border-left: none; border-top: 1px solid #2d2d5e; }
+      .bottom-bar { grid-row: 3/4; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>🎭 VRM Motion Capture</h1>
+  <div class="controls">
+    <button class="btn btn-primary" id="btn-load-vrm">📂 Cargar VRM</button>
+    <button class="btn btn-success" id="btn-camera" disabled>📷 Iniciar Cámara</button>
+    <button class="btn btn-danger" id="btn-stop" disabled>⏹ Detener</button>
+    <span class="status-badge status-idle" id="status-badge">Esperando modelo...</span>
+  </div>
+</header>
+
+<div class="main-area">
+  <!-- THREE.JS canvas ocupa el espacio principal -->
+  <canvas id="three-canvas"></canvas>
+
+  <!-- Panel lateral -->
+  <div class="side-panel">
+
+    <!-- Cargar modelo -->
+    <div class="panel-section">
+      <h3>📦 Modelo VRM</h3>
+      <div class="drop-zone" id="drop-zone">
+        <input type="file" id="vrm-input" accept=".vrm" />
+        <div>Arrastra tu .vrm aquí<br>o <strong>haz clic</strong> para seleccionar</div>
+        <div id="model-name" style="margin-top:6px;color:#a78bfa;font-weight:600;"></div>
+      </div>
+    </div>
+
+    <!-- Webcam -->
+    <div class="panel-section">
+      <h3>📹 Webcam + Landmarks</h3>
+      <div class="webcam-container">
+        <video id="webcam" autoplay muted playsinline></video>
+        <canvas id="overlay-canvas"></canvas>
+      </div>
+    </div>
+
+    <!-- Stats -->
+    <div class="panel-section">
+      <h3>📊 Estado</h3>
+      <div class="info-row">
+        <span class="info-label">FPS Cámara</span>
+        <span class="info-value fps-counter" id="cam-fps">—</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Pose detectada</span>
+        <span class="info-value" id="pose-status">No</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Manos detectadas</span>
+        <span class="info-value" id="hands-status">0 / 2</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Cara detectada</span>
+        <span class="info-value" id="face-status">No</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Modelo VRM</span>
+        <span class="info-value" id="vrm-status">No cargado</span>
+      </div>
+    </div>
+
+    <!-- Ajustes -->
+    <div class="panel-section">
+      <h3>⚙️ Ajustes</h3>
+      <div class="slider-row">
+        <label><span>Suavizado</span><span id="smooth-val">0.5</span></label>
+        <input type="range" id="smooth" min="0" max="0.99" step="0.01" value="0.5" />
+      </div>
+      <div class="slider-row">
+        <label><span>Escala mirada</span><span id="eye-val">1.0</span></label>
+        <input type="range" id="eye-scale" min="0" max="3" step="0.1" value="1.0" />
+      </div>
+      <div class="toggle-row">
+        <span>Mostrar esqueleto</span>
+        <label class="toggle"><input type="checkbox" id="show-skeleton" checked /><span class="toggle-slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <span>Sincronizar expresiones</span>
+        <label class="toggle"><input type="checkbox" id="sync-expressions" checked /><span class="toggle-slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <span>Sincronizar manos</span>
+        <label class="toggle"><input type="checkbox" id="sync-hands" checked /><span class="toggle-slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <span>Sincronizar mirada</span>
+        <label class="toggle"><input type="checkbox" id="sync-eyes" checked /><span class="toggle-slider"></span></label>
+      </div>
+    </div>
+
+    <!-- Log -->
+    <div class="panel-section">
+      <h3>🗒 Log</h3>
+      <div id="log"></div>
+    </div>
+
+  </div>
+
+  <div class="bottom-bar">
+    <span>VRM MoCap v1.0</span>
+    <span>•</span>
+    <span>Powered by MediaPipe + Three.js + @pixiv/three-vrm</span>
+    <span style="margin-left:auto">▲ fps render: <span id="render-fps" class="fps-counter">—</span></span>
+  </div>
+</div>
+
+<!-- ========== LIBRARIES (CDN) ========== -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.1.4/lib/three-vrm.module.js"
+  }
+}
+</script>
+
+<script type="module" src="app.js"></script>
+
+</body>
+</html>
